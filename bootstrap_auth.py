@@ -1,23 +1,10 @@
 """
-Run this locally on your Windows PC to sign in to the IITM GA6 page once.
-The script keeps the browser storage state in memory and posts it directly
-to your Railway worker over HTTPS. It does not write cookies to disk.
-
-Requirements:
-    py -m pip install playwright requests
-    py -m playwright install chromium
-
-Set these environment variables before running:
-    WORKER_URL=https://YOUR-RAILWAY-DOMAIN
-    BOOTSTRAP_TOKEN=the same secret configured on Railway
-
-Then run:
-    py bootstrap_auth.py
+Run locally on Windows to sign in to the IITM GA6 page once.
+Browser storage remains in memory and is transferred only to your HTTPS
+Railway worker. No cookies are written to a local file.
 """
 import asyncio
 import os
-import sys
-
 import requests
 from playwright.async_api import async_playwright
 
@@ -31,27 +18,31 @@ async def main() -> int:
     if not worker_url.startswith("https://"):
         print("Set WORKER_URL to your HTTPS Railway service URL.")
         return 2
-    if len(bootstrap_token) < 24:
-        print("Set BOOTSTRAP_TOKEN to the matching secret from Railway.")
+    if len(bootstrap_token) < 32:
+        print("Set BOOTSTRAP_TOKEN to the matching secret configured in Railway.")
         return 2
 
     async with async_playwright() as p:
+        browser = None
         try:
             browser = await p.chromium.launch(headless=False, channel="chrome")
         except Exception:
-            print("Could not launch installed Chrome. Installing Playwright Chromium may help:")
-            print("  py -m playwright install chromium")
-            return 2
+            print("Chrome channel was unavailable; using Playwright Chromium.")
+            try:
+                browser = await p.chromium.launch(headless=False)
+            except Exception as exc:
+                print(f"Browser launch failed: {type(exc).__name__}: {exc}")
+                print("Install Playwright Chromium with: py -m playwright install chromium")
+                return 2
 
         context = await browser.new_context()
         page = await context.new_page()
         await page.goto(GA6_URL, wait_until="domcontentloaded")
 
-        print("\nA Chrome window has opened.")
-        print("Sign in with your IITM Google account in that window.")
-        print("Wait until the GA6 page visibly says you are logged in.")
-        print("Do not share the browser window or its cookies with anyone else.")
-
+        print("\\nA browser window has opened.")
+        print("Sign in with your IITM Google account.")
+        print("Wait until the GA6 page says you are logged in.")
+        print("The session will be sent to your Railway worker over HTTPS.")
         authenticated = False
         for _ in range(240):
             try:
@@ -64,7 +55,7 @@ async def main() -> int:
             await page.wait_for_timeout(3000)
 
         if not authenticated:
-            print("Login was not detected within 12 minutes. No session was uploaded.")
+            print("Login was not detected within 12 minutes. Nothing was uploaded.")
             await browser.close()
             return 3
 
@@ -80,12 +71,12 @@ async def main() -> int:
         )
         response.raise_for_status()
     except Exception as exc:
-        print(f"Upload failed: {type(exc).__name__}: {exc}")
+        print(f"Secure upload failed: {type(exc).__name__}: {exc}")
         return 4
 
-    print("Authenticated browser state uploaded securely to your Railway worker.")
-    print("The local browser has been closed; no cookie file was written to disk.")
-    print("Check the worker's /status endpoint to confirm it is monitoring.")
+    print("Authenticated browser session uploaded securely.")
+    print("No cookie or storage-state file was written to this PC.")
+    print(f"Worker status: {worker_url}/status")
     return 0
 
 
