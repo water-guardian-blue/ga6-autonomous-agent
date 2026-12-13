@@ -1,0 +1,23 @@
+GA6 chart extraction instructions (worker version 0.1)
+
+Target question: q-night-chart-server
+Expected output: report.json with exactly:
+{
+  "assignment": "student-specific chart assignment identifier",
+  "values": {
+    "D01": 12345,
+    "D02": 67890
+  }
+}
+
+Rules:
+- Read the authenticated GA6 page and wait for the Open your chart link.
+- Do not publish the chart URL, email address, quizSign, browser cookies, or any login token.
+- Read the assignment identifier shown on the chart itself.
+- Read every D## date code and its corresponding revenue amount.
+- Revenue entries must be whole-dollar integers.
+- The worker checks chart-library runtime data (Chart.js, Plotly, Highcharts, ECharts, and SVG/D3 bound data) before attempting tooltip extraction.
+- Do not publish partial results. Every date code and revenue value must be captured and validated.
+- report.json, README.md, and extract.txt are published in one Git commit.
+- The submitted URL is a commit-pinned permalink to report.json, not a branch URL.
+- The worker submits only after a complete report has been committed and re-reads the grader response.
