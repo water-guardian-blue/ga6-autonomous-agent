@@ -1,7 +1,7 @@
 import unittest
 
 from worker import (
-    extract_pairs_from_structured,
+    pairs_from_structured,
     infer_assignment,
     validate_report,
 )
@@ -17,7 +17,7 @@ class ExtractionTests(unittest.TestCase):
             }]
         }
         self.assertEqual(
-            extract_pairs_from_structured(snapshot),
+            pairs_from_structured(snapshot),
             {"D01": 1200, "D02": 1450, "D03": 999},
         )
 
@@ -29,7 +29,7 @@ class ExtractionTests(unittest.TestCase):
             }]
         }
         self.assertEqual(
-            extract_pairs_from_structured(snapshot),
+            pairs_from_structured(snapshot),
             {"D01": 15, "D02": 25},
         )
 
