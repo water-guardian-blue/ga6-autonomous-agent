@@ -1,23 +1,30 @@
-GA6 chart extraction instructions (worker version 0.1)
+GA6 chart extraction instructions (worker version 0.2)
 
-Target question: q-night-chart-server
-Expected output: report.json with exactly:
+Question identifier: q-night-chart-server
+
+Expected report.json schema:
 {
-  "assignment": "student-specific chart assignment identifier",
+  "assignment": "student-specific assignment identifier shown on the chart",
   "values": {
     "D01": 12345,
     "D02": 67890
   }
 }
 
-Rules:
-- Read the authenticated GA6 page and wait for the Open your chart link.
-- Do not publish the chart URL, email address, quizSign, browser cookies, or any login token.
-- Read the assignment identifier shown on the chart itself.
-- Read every D## date code and its corresponding revenue amount.
-- Revenue entries must be whole-dollar integers.
-- The worker checks chart-library runtime data (Chart.js, Plotly, Highcharts, ECharts, and SVG/D3 bound data) before attempting tooltip extraction.
-- Do not publish partial results. Every date code and revenue value must be captured and validated.
-- report.json, README.md, and extract.txt are published in one Git commit.
-- The submitted URL is a commit-pinned permalink to report.json, not a branch URL.
-- The worker submits only after a complete report has been committed and re-reads the grader response.
+Collection method:
+1. Open the authenticated GA6 question page.
+2. Inspect the Open your chart link only after the question reports that a chart is available.
+3. Open the questionData URL in the same authenticated Playwright context.
+4. Inspect structured chart-library runtime data (Chart.js, Plotly, Highcharts and ECharts).
+5. If structured data is unavailable, inspect SVG chart marks and hover them to read tooltips.
+6. Extract the assignment identifier shown on the chart. Do not guess or hard-code it.
+7. Map every D## date code to its corresponding revenue amount.
+8. Require whole-dollar integer amounts and a contiguous sequence beginning at D01.
+9. Refuse to publish if the assignment identifier is ambiguous, values conflict, or a date code is missing.
+10. Publish report.json, README.md and extract.txt in one commit.
+11. Submit a permalink pinned to that exact commit SHA.
+
+Security requirements:
+- Never publish the questionData URL, email, quizSign, cookies, session storage, GitHub token or bootstrap token.
+- Never log the chart URL or its query string.
+- Never commit runtime browser state or secrets.
