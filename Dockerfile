@@ -5,6 +5,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app.py .
+RUN python -m py_compile app.py
 RUN useradd --create-home --uid 10001 agent && mkdir -p /data && chown -R agent:agent /app /data
 USER agent
 EXPOSE 8080
