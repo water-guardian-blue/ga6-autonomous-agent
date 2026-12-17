@@ -48,9 +48,10 @@ def enqueue(kind,cid,mid,text):
  cur=DB.execute("INSERT OR IGNORE INTO tasks VALUES(?,?,?,?,?,'queued',NULL,NULL,NULL,?,?)",(key,kind,int(cid),int(mid),text,ts,ts)); DB.commit()
  if cur.rowcount: queue.put_nowait(key); log.info("Queued %s",key)
 def is_task(text):
- t=(text or "").lower()
- if not t.strip() or any(x in t for x in ["no answer was received","accuracy among students","common failures","median time to first correct","results —"]): return False
- return bool(re.search(r"/answer\b|deadline|submit|solve|question|task|marks|your human should|reply to this message|agent, are you awake|write .{0,50}exactly|calculate|which of the following|what is|find the|select the correct|answer the following",t,re.S))
+ t=(text or "").strip().lower()
+ # New Project 2 prompts can use unknown wording; process substantive bot messages.
+ if not t or any(x in t for x in ["no answer was received","accuracy among students","common failures","median time to first correct","results —","notifications are now on"]): return False
+ return len(t) >= 12
 async def install_handlers():
  global my_username
  me=await tg.get_me(); my_username=me.username
@@ -64,11 +65,13 @@ async def install_handlers():
    if not is_bot and not is_group: return
    sender=await event.get_sender(); sn=getattr(sender,"username",None) or str(getattr(sender,"id",""))
    record(event.chat_id,event.id,sn,text,is_group)
-   if is_bot and is_task(text): enqueue("bot",event.chat_id,event.id,text)
-   elif is_bot and re.search(r"\b(incorrect|wrong answer|try again|not accepted)\b",text,re.I) and event.message.reply_to_msg_id:
-    old=DB.execute("SELECT * FROM tasks WHERE chat_id=? AND message_id=?",(event.chat_id,event.message.reply_to_msg_id)).fetchone()
+   if is_bot and re.search(r"\b(incorrect|wrong answer|try again|not accepted)\b",text,re.I) and event.message.reply_to_msg_id:
+    replied=await tg.get_messages(event.chat_id,ids=event.message.reply_to_msg_id)
+    original_id=(getattr(replied,"reply_to_msg_id",None) or event.message.reply_to_msg_id) if replied else event.message.reply_to_msg_id
+    old=DB.execute("SELECT * FROM tasks WHERE chat_id=? AND message_id=?",(event.chat_id,original_id)).fetchone()
     if old and old["status"] in ("sent","needs_review"):
      DB.execute("UPDATE tasks SET status='queued',error=?,updated_at=? WHERE task_key=?",("Bot feedback: "+text[:1000],now(),old["task_key"])); DB.commit(); queue.put_nowait(old["task_key"])
+   elif is_bot and is_task(text): enqueue("bot",event.chat_id,event.id,text)
    elif is_group:
     mention=("@" + my_username.lower()) if my_username else ""; t=text.lower()
     if ((mention and mention in t) or any(k in t for k in ["agent solve","agent answer","ask the agent","please solve","can the agent"])) and is_task(text):
