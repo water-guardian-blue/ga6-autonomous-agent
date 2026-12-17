@@ -1,72 +1,52 @@
-# GA6 Autonomous Chart Monitor
+# Project 2 Telegram Agent
 
-A continuously running worker for the TDS GA6 temporary chart question.
+Persistent Telegram user-account agent for Project 2. It listens to the TDS IITM bot and one selected P2 group, stores tasks durably, uses an OpenAI-compatible model plus constrained tools, verifies proposed answers independently, and replies to the original Telegram message only after verification.
 
 ## What it does
 
-- Runs continuously on Railway.
-- Checks the authenticated GA6 question page every 30 seconds.
-- Detects the temporary **Open your chart** link for `q-night-chart-server`.
-- Reads chart data from Chart.js, Plotly, Highcharts or ECharts runtime data, with an SVG-tooltip fallback.
-- Validates the assignment ID, contiguous date codes and whole-dollar revenue values.
-- Publishes `report.json`, `README.md` and `extract.txt` in one Git commit.
-- Submits a public permalink pinned to that commit SHA.
+- Telegram user-client authentication through QR login; optional 2-step verification is entered once in the protected dashboard.
+- Listens to the private chat with `@tdsiitmbot` and one user-selected P2 group.
+- Sends `/notifications on` after authentication.
+- Reads group context; only responds in the group when mentioned or explicitly called upon.
+- Stores tasks/messages in SQLite on a persistent Railway volume and checks recent bot messages after reconnect.
+- Uses model tool calling for restricted Python calculations, temporary Git repository/blob/commit creation, and optional current web search.
+- Supports image input and PDF/text/CSV/JSON attachments.
+- Checks proposed answers with an independent verifier; low-confidence or unverified answers are held for human review, not sent.
+- Sends exact replies to the original Telegram task message and alerts the user's Saved Messages.
 
-The worker fails closed: it does not publish or submit if values are missing, ambiguous or inconsistent.
+## Railway deployment
 
-## Security
+Mount a persistent volume at `/data` (500 MB recommended) and set these Railway service variables:
 
-- Browser state and GitHub credentials are runtime secrets, not repository files.
-- Browser state is stored on a Railway persistent volume mounted at `/data`.
-- The local bootstrap sends browser state only to the HTTPS Railway service.
-- Never commit cookies, quiz URLs, `quizSign`, student email addresses, tokens or `.env` files.
-
-## Required Railway settings
-
-Mount a persistent volume at `/data`, then configure:
-
-| Variable | Value |
+| Variable | Purpose |
 |---|---|
-| `BOOTSTRAP_TOKEN` | Random secret, at least 32 characters |
-| `GITHUB_TOKEN` | Fine-grained PAT with Contents read/write for this repository only |
-| `GITHUB_REPOSITORY` | `water-guardian-blue/ga6-autonomous-agent` |
-| `GITHUB_BRANCH` | `main` |
-| `POLL_SECONDS` | `30` |
-| `DATA_DIR` | `/data` |
+| `ADMIN_TOKEN` | Random secret of at least 32 characters to protect the setup dashboard |
+| `TELEGRAM_API_ID` | API ID from https://my.telegram.org/apps |
+| `TELEGRAM_API_HASH` | API hash from https://my.telegram.org/apps |
+| `OPENAI_API_KEY` | Model provider API key (not the same as a ChatGPT subscription) |
+| `OPENAI_BASE_URL` | Optional; defaults to https://api.openai.com/v1 |
+| `MODEL` | Optional; defaults to gpt-4.1-mini |
+| `TAVILY_API_KEY` | Optional web search; obtain from Tavily |
+| `DATA_DIR` | /data |
 
-## Authenticate the exam browser once
+After deployment, open the Railway-generated HTTPS domain, enter `ADMIN_TOKEN`, generate a QR code, then use Telegram on your phone: Settings → Devices → Link Desktop Device. Select the P2 group after the dashboard shows Telegram is connected.
 
-On your Windows PC:
+The Telegram session file, database and config stay on the Railway volume. They are not written to the Git repository.
 
-```powershell
-py -m pip install playwright requests
-py -m playwright install chromium
-$env:WORKER_URL = "https://YOUR-RAILWAY-DOMAIN"
-$env:BOOTSTRAP_TOKEN = "THE-BOOTSTRAP-TOKEN-YOU-SET-IN-RAILWAY"
-py bootstrap_auth.py
-```
+## Testing
 
-A Chrome window opens. Sign in with your IITM account. The script waits until the page confirms the signed-in identity, then transfers the browser state to Railway over HTTPS. It does not write cookies to disk.
+1. Confirm the dashboard shows Telegram connected and model configured.
+2. Confirm the selected Project 2 group is correct.
+3. Press Test Saved Messages; a harmless message should arrive in your Saved Messages.
+4. Send `/test_agent` to `@tdsiitmbot`.
+5. Verify the resulting task was received and the agent responded correctly in the relevant task thread. Check the task list and bot acknowledgement.
+6. Do not rely on the agent for graded tasks until the zero-mark test passes end-to-end.
 
-## Check status
+## Security and limitations
 
-- `GET /health`
-- `GET /status`
-
-The status endpoint never returns cookies, quiz URLs, `quizSign` values or credentials.
-
-## Required output
-
-The worker writes all three required files into one commit:
-
-- `report.json` — assignment ID and date-to-revenue integer values.
-- `README.md` — task and runtime documentation.
-- `extract.txt` — reproducible extraction procedure.
-
-The submitted URL is of the form:
-
-`https://github.com/water-guardian-blue/ga6-autonomous-agent/blob/<commit-sha>/report.json`
-
-## Important limitations
-
-The chart has not yet been available during setup, so the extraction logic has not been validated against the live chart. The worker reports a processing failure rather than guessing if the chart uses an unsupported structure. Check `/status` and Railway logs after deployment.
+- Never commit or share Telegram session files, API credentials, model keys, QR tokens, login codes or `ADMIN_TOKEN`.
+- `/health` and `/status` are public but expose no message contents or credentials. All setup, QR, group and task-history APIs require Bearer admin authentication.
+- The Python tool is resource-limited and allows common standard-library modules only; it has no shell, filesystem or network access. Git blob creation is a separate narrowly scoped tool.
+- Web search requires a Tavily API key. Use a model with tool-calling and image-input support.
+- The independent verifier reduces errors but cannot guarantee correctness. Tasks it cannot verify are not auto-submitted.
+- This is a first integration build. Complete the zero-mark test and inspect its logs before trusting it for time-limited graded tasks.
