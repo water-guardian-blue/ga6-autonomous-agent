@@ -30,7 +30,7 @@ telegram_handler_client=None
 queue=asyncio.Queue(); stop=asyncio.Event(); my_username=None
 last_telegram_message_at=None; last_task_queued_at=None; last_task_sent_at=None; last_telegram_connected_at=None
 model_call_lock=asyncio.Lock(); model_last_request=0.0
-cfg={"group_id":None,"group_title":None}; BOT="tdsiitmbot"
+cfg={"group_id":None,"group_title":None,"notifications_enabled":False}; BOT="tdsiitmbot"
 MODEL=os.getenv("MODEL","gpt-4.1-mini"); BASE=os.getenv("OPENAI_BASE_URL","https://api.openai.com/v1").rstrip("/")
 
 def now(): return dt.datetime.now(dt.timezone.utc).isoformat()
@@ -104,6 +104,7 @@ async def handle_telegram_message(event):
   if not is_bot and not is_group: return
   sender=await event.get_sender()
   sn=getattr(sender,"username",None) or str(getattr(sender,"id",""))
+  is_bot_sender=(getattr(sender,"username",None) or "").lower()==BOT
   record(event.chat_id,event.id,sn,text,is_group)
   last_telegram_message_at=now()
   log.info("Telegram inbound chat=%s message=%s bot_dm=%s p2_group=%s chars=%s",
@@ -122,7 +123,7 @@ async def handle_telegram_message(event):
    before=DB.execute("SELECT COUNT(*) n FROM tasks WHERE task_key=?",(key,)).fetchone()["n"]
    enqueue("bot",event.chat_id,event.id,text)
    if before==0: last_task_queued_at=now()
-  elif is_group and should_handle_group(text) and is_task(text):
+  elif is_group and (is_bot_sender or should_handle_group(text)) and is_task(text):
    key=f"{event.chat_id}:{event.id}"
    before=DB.execute("SELECT COUNT(*) n FROM tasks WHERE task_key=?",(key,)).fetchone()["n"]
    enqueue("group",event.chat_id,event.id,text)
@@ -142,9 +143,14 @@ async def install_handlers():
   log.info("Telegram incoming-message handler installed for %s",my_username or "account")
 
 async def notifications_on():
+ if cfg.get("notifications_enabled"):
+  log.info("Bot notifications already enabled; skipping duplicate command.")
+  return
  try:
   await tg.send_message("@"+BOT,"/notifications on")
-  log.info("Enabled bot notifications.")
+  cfg["notifications_enabled"]=True
+  save_cfg()
+  log.info("Enabled bot notifications and saved the setting.")
  except Exception as e:
   log.warning("Could not enable bot notifications: %s",type(e).__name__)
 
@@ -554,8 +560,10 @@ async def catchup():
    gid=int(cfg["group_id"]); group=await tg.get_entity(gid)
    async for m in tg.iter_messages(group,limit=100,reverse=True):
     s=await m.get_sender()
-    is_new=record(gid,m.id,getattr(s,"username",None) or str(getattr(s,"id","")),m.message or "",True)
-    if is_new and not m.out and should_handle_group(m.message or "") and is_task(m.message or ""):
+    sender_name=getattr(s,"username",None) or str(getattr(s,"id",""))
+    is_new=record(gid,m.id,sender_name,m.message or "",True)
+    sender_is_bot=(getattr(s,"username",None) or "").lower()==BOT
+    if is_new and not m.out and (sender_is_bot or should_handle_group(m.message or "")) and is_task(m.message or ""):
      enqueue("group",gid,m.id,m.message or "")
      log.info("Catch-up queued group task %s:%s",gid,m.id)
   except Exception: log.exception("Group catch-up failed")
