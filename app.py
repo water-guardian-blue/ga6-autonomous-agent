@@ -325,7 +325,7 @@ async def solve(row):
   prompt+="\n\nFeedback on the previous submission; revise accordingly:\n"+row["error"]
   if row["answer"]: prompt+="\nPrevious answer:\n"+row["answer"]
  prompt,images=await read_attachment(row["chat_id"],row["message_id"],prompt)
- ctx=await group_context(row["chat_id"],row["message_id"])
+ ctx=await group_context(row["chat_id"],row["message_id"]) if row["kind"]=="group" else ""
  context_limit=800 if images else 3000
  if ctx: prompt+="\n\nRecent P2 group context:\n"+ctx[-context_limit:]
  content=[{"type":"text","text":prompt}]+images if images else prompt
