@@ -181,7 +181,7 @@ def reset_seconds(value):
  try: return max(0.0,float(value))
  except (TypeError,ValueError): pass
  total=0.0
- for amount,unit in re.findall(r"(\\d+(?:\\.\\d+)?)(h|m|s)",str(value).lower()):
+ for amount,unit in re.findall(r"(\d+(?:\.\d+)?)(h|m|s)",str(value).lower()):
   total+=float(amount)*({"h":3600,"m":60,"s":1}[unit])
  return total
 
