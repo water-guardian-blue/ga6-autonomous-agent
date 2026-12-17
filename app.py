@@ -97,7 +97,8 @@ def start_worker():
  global worker_task
  if worker_task is None or worker_task.done():
   # Restore queued work because the in-memory Queue is lost on container restart.
-  pending=DB.execute("SELECT task_key FROM tasks WHERE status='queued' ORDER BY created_at").fetchall()
+  pending=DB.execute("SELECT task_key FROM tasks WHERE status IN ('queued','processing') ORDER BY created_at").fetchall()
+   DB.execute("UPDATE tasks SET status='queued',updated_at=? WHERE status='processing'",(now(),)); DB.commit()
   for item in pending: queue.put_nowait(item["task_key"])
   worker_task=asyncio.create_task(task_worker())
 async def finish_qr(q):
@@ -351,6 +352,21 @@ async def solve(row):
 async def notify(text):
  try: await tg.send_message("me",text[:3000])
  except Exception: log.exception("Saved Messages notify failed")
+async def find_existing_reply(row):
+ try:
+  async for message in tg.iter_messages(int(row["chat_id"]),limit=100):
+   if getattr(message,"out",False) and getattr(message,"reply_to_msg_id",None)==int(row["message_id"]):
+    return message
+ except Exception:
+  log.exception("Could not check for an existing reply")
+ return None
+
+async def mark_existing_reply(row,message,key):
+ answer=message.raw_text or message.message or ""
+ DB.execute("UPDATE tasks SET status='sent',answer=?,error=?,updated_at=? WHERE task_key=?",
+  (answer,"Existing Telegram reply detected; duplicate submission prevented.",now(),key)); DB.commit()
+ await notify("P2 agent found an existing reply and avoided a duplicate.\n"+key+"\n"+answer[:1000])
+
 async def task_worker():
  while not stop.is_set():
   key=await queue.get()
@@ -358,16 +374,24 @@ async def task_worker():
    row=DB.execute("SELECT * FROM tasks WHERE task_key=?",(key,)).fetchone()
    if not row: continue
    DB.execute("UPDATE tasks SET status='processing',updated_at=? WHERE task_key=?",(now(),key)); DB.commit()
+   existing=await find_existing_reply(row)
+   if existing:
+    await mark_existing_reply(row,existing,key)
+    continue
    result=await solve(row)
    if not result["send"]:
     DB.execute("UPDATE tasks SET status='needs_review',confidence=?,error=?,updated_at=? WHERE task_key=?",
      (result["confidence"],result["note"],now(),key)); DB.commit()
     await notify("P2 task needs review; nothing was sent.\n"+key+"\nConfidence: "+str(result["confidence"])+"\n"+result["note"])
    else:
-    await tg.send_message(int(row["chat_id"]),result["answer"],reply_to=int(row["message_id"]),parse_mode=None)
-    DB.execute("UPDATE tasks SET status='sent',answer=?,confidence=?,error=?,updated_at=? WHERE task_key=?",
-     (result["answer"],result["confidence"],result["note"],now(),key)); DB.commit()
-    await notify("P2 agent sent a verified reply.\n"+key+"\nConfidence: "+str(result["confidence"])+"\n"+result["answer"][:1300])
+    existing=await find_existing_reply(row)
+    if existing:
+     await mark_existing_reply(row,existing,key)
+    else:
+     await tg.send_message(int(row["chat_id"]),result["answer"],reply_to=int(row["message_id"]),parse_mode=None)
+     DB.execute("UPDATE tasks SET status='sent',answer=?,confidence=?,error=?,updated_at=? WHERE task_key=?",
+      (result["answer"],result["confidence"],result["note"],now(),key)); DB.commit()
+     await notify("P2 agent sent a verified reply.\n"+key+"\nConfidence: "+str(result["confidence"])+"\n"+result["answer"][:1300])
   except Exception as e:
    DB.execute("UPDATE tasks SET status='failed',error=?,updated_at=? WHERE task_key=?",(type(e).__name__+": "+str(e)[:1500],now(),key)); DB.commit()
    log.exception("Task failure %s",key); await notify("P2 task failed: "+key+" ("+type(e).__name__+"). Check dashboard.")
