@@ -50,13 +50,20 @@ async def get_status():
  return {"service":"ok","telegram_connected":bool(tg and tg.is_connected()),"telegram_authorized":authorized,"bot":"@"+BOT,
  "telegram_api_configured":bool(os.getenv("TELEGRAM_API_ID") and os.getenv("TELEGRAM_API_HASH")),
  "group_title":cfg.get("group_title"),"group_selected":bool(cfg.get("group_id")),"model_configured":bool(os.getenv("OPENAI_API_KEY")),
- "git_available":bool(shutil.which("git")),"model":MODEL,"tasks":counts,"utc":now()}
+ "git_available":bool(shutil.which("git")),"model":MODEL,"tasks":counts,
+ "worker_running":bool(worker_task and not worker_task.done()),
+ "supervisor_running":bool(supervisor_task and not supervisor_task.done()),
+ "telegram_handler_ready":bool(telegram_handler_client is tg and tg and tg.is_connected()),
+ "last_telegram_message_at":last_telegram_message_at,
+ "last_task_queued_at":last_task_queued_at,
+ "last_task_sent_at":last_task_sent_at,
+ "last_telegram_connected_at":last_telegram_connected_at,"utc":now()}
 def record(cid,mid,sender,text,is_group):
  cur=DB.execute("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?,?)",(int(cid),int(mid),sender or "",text or "",now(),int(is_group))); DB.commit()
  return cur.rowcount==1
 def enqueue(kind,cid,mid,text):
  key=f"{cid}:{mid}"; ts=now()
- cur=DB.execute("INSERT OR IGNORE INTO tasks VALUES(?,?,?,?,?,'queued',NULL,NULL,NULL,?,?)",(key,kind,int(cid),int(mid),text,ts,ts)); DB.commit()
+ cur=DB.execute("INSERT OR IGNORE INTO tasks(task_key,kind,chat_id,message_id,text,status,answer,confidence,error,created_at,updated_at) VALUES(?,?,?,?,?,'queued',NULL,NULL,NULL,?,?)",(key,kind,int(cid),int(mid),text,ts,ts)); DB.commit()
  if cur.rowcount: queue.put_nowait(key); log.info("Queued %s",key)
 def is_task(text):
  t=(text or "").strip()
@@ -476,6 +483,7 @@ async def mark_existing_reply(row,message,key):
  await notify("P2 agent found an existing reply and avoided a duplicate.\n"+key+"\n"+answer[:1000])
 
 async def task_worker():
+ global last_task_sent_at
  while not stop.is_set():
   key=await queue.get()
   try:
@@ -491,7 +499,7 @@ async def task_worker():
     DB.execute("UPDATE tasks SET status='needs_review',confidence=?,error=?,updated_at=? WHERE task_key=?",
      (result["confidence"],result["note"],now(),key)); DB.commit()
     log.warning("Task %s held for review confidence=%.2f",key,float(result["confidence"]))
-    await notify("P2 task needs review; nothing was sent.\n"+key+"\nConfidence: "+str(result["confidence"])+"\n"+result["note"])
+    await notify("P2 task needs review; nothing was sent.\\n"+key+"\\nConfidence: "+str(result["confidence"])+"\\n"+result["note"])
    else:
     existing=await find_existing_reply(row)
     if existing:
@@ -500,12 +508,37 @@ async def task_worker():
      await tg.send_message(int(row["chat_id"]),result["answer"],reply_to=int(row["message_id"]),parse_mode=None)
      DB.execute("UPDATE tasks SET status='sent',answer=?,confidence=?,error=?,updated_at=? WHERE task_key=?",
       (result["answer"],result["confidence"],result["note"],now(),key)); DB.commit()
+     last_task_sent_at=now()
      log.info("Task %s submitted to Telegram confidence=%.2f",key,float(result["confidence"]))
-     await notify("P2 agent sent a verified reply.\n"+key+"\nConfidence: "+str(result["confidence"])+"\n"+result["answer"][:1300])
+     await notify("P2 agent sent a verified reply.\\n"+key+"\\nConfidence: "+str(result["confidence"])+"\\n"+result["answer"][:1300])
+  except asyncio.CancelledError:
+   raise
   except Exception as e:
-   DB.execute("UPDATE tasks SET status='failed',error=?,updated_at=? WHERE task_key=?",(type(e).__name__+": "+str(e)[:1500],now(),key)); DB.commit()
-   log.exception("Task failure %s",key); await notify("P2 task failed: "+key+" ("+type(e).__name__+"). Check dashboard.")
-  finally: queue.task_done()
+   attempts=int(DB.execute("SELECT attempt_count FROM tasks WHERE task_key=?",(key,)).fetchone()["attempt_count"] or 0)
+   body=""
+   try:
+    if isinstance(e,httpx.HTTPStatusError) and e.response: body=e.response.text.lower()
+   except Exception: pass
+   transient=isinstance(e,(httpx.TimeoutException,httpx.TransportError,asyncio.TimeoutError,ConnectionError))
+   if isinstance(e,httpx.HTTPStatusError) and e.response:
+    code=e.response.status_code
+    transient=code in (408,425,500,502,503,504) or (code==429 and "input tokens per minute" in body)
+   if transient and attempts<5 and not stop.is_set():
+    delay=min(30*(2**attempts),300)
+    DB.execute("UPDATE tasks SET status='queued',attempt_count=attempt_count+1,error=?,updated_at=? WHERE task_key=?",
+     ("Temporary error; retry "+str(attempts+1)+"/5 in "+str(delay)+"s: "+type(e).__name__+": "+str(e)[:800],now(),key)); DB.commit()
+    log.warning("Task %s will retry after transient error in %ss (attempt %s/5)",key,delay,attempts+1)
+    async def retry_task_later(task_key,seconds):
+     await asyncio.sleep(seconds)
+     if not stop.is_set(): queue.put_nowait(task_key)
+    asyncio.create_task(retry_task_later(key,delay))
+   else:
+    DB.execute("UPDATE tasks SET status='failed',error=?,updated_at=? WHERE task_key=?",
+     (type(e).__name__+": "+str(e)[:1500],now(),key)); DB.commit()
+    log.exception("Task failure %s",key)
+    await notify("P2 task failed: "+key+" ("+type(e).__name__+"). Check dashboard.")
+  finally:
+   queue.task_done()
 async def catchup():
  if not tg or not await tg.is_user_authorized(): return
  try:
@@ -520,22 +553,33 @@ async def catchup():
    gid=int(cfg["group_id"]); group=await tg.get_entity(gid)
    async for m in tg.iter_messages(group,limit=100,reverse=True):
     s=await m.get_sender()
-    record(gid,m.id,getattr(s,"username",None) or str(getattr(s,"id","")),m.message or "",True)
+    is_new=record(gid,m.id,getattr(s,"username",None) or str(getattr(s,"id","")),m.message or "",True)
+    if is_new and not m.out and should_handle_group(m.message or "") and is_task(m.message or ""):
+     enqueue("group",gid,m.id,m.message or "")
+     log.info("Catch-up queued group task %s:%s",gid,m.id)
   except Exception: log.exception("Group catch-up failed")
 
 @app.on_event("startup")
 async def startup():
+ global supervisor_task
  load_cfg()
  if os.getenv("TELEGRAM_API_ID") and os.getenv("TELEGRAM_API_HASH") and Path(SESSION+".session").exists():
   try:
    await connect()
    if tg and await tg.is_user_authorized(): await catchup()
-  except Exception: log.exception("Telegram reconnect failed")
+  except Exception:
+   log.exception("Initial Telegram connect failed; supervisor will keep retrying.")
+ supervisor_task=asyncio.create_task(runtime_supervisor(),name="p2-runtime-supervisor")
+ log.info("P2 service startup complete; runtime supervisor scheduled.")
+
 @app.on_event("shutdown")
 async def shutdown():
  stop.set()
+ if supervisor_task: supervisor_task.cancel()
  if worker_task: worker_task.cancel()
- if tg and tg.is_connected(): await tg.disconnect()
+ if tg and tg.is_connected():
+  try: await tg.disconnect()
+  except Exception: pass
  DB.close()
 @app.get("/")
 async def home(): return HTMLResponse(DASHBOARD)
@@ -544,7 +588,7 @@ async def health(): return {"status":"ok"}
 @app.get("/status")
 async def public_status():
  s=await get_status()
- return {k:s[k] for k in ["service","telegram_connected","telegram_authorized","telegram_api_configured","bot","group_title","group_selected","model_configured","git_available","model","tasks","utc"]}
+ return {k:s[k] for k in ["service","telegram_connected","telegram_authorized","telegram_api_configured","bot","group_title","group_selected","model_configured","git_available","model","tasks","worker_running","supervisor_running","telegram_handler_ready","last_telegram_message_at","last_task_queued_at","last_task_sent_at","last_telegram_connected_at","utc"]}
 @app.get("/api/status")
 async def api_status(authorization:str|None=Header(default=None)):
  admin(authorization); return await get_status()
