@@ -234,7 +234,7 @@ async def model(messages,tools=True):
      log.warning("Groq server error %s; retrying in %ss",r.status_code,wait)
      await asyncio.sleep(wait)
      continue
-     if r.is_error: raise httpx.HTTPStatusError("Groq API "+str(r.status_code)+": "+r.text[:1200],request=r.request,response=r)
+    if r.is_error: raise httpx.HTTPStatusError("Groq API "+str(r.status_code)+": "+r.text[:1200],request=r.request,response=r)
     break
    payload=r.json()
    m=payload["choices"][0]["message"]; calls=m.get("tool_calls") or []
