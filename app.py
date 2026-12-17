@@ -21,9 +21,14 @@ DB.executescript("""
 CREATE TABLE IF NOT EXISTS messages(chat_id INTEGER,message_id INTEGER,sender TEXT,text TEXT,created_at TEXT,is_group INTEGER,PRIMARY KEY(chat_id,message_id));
 CREATE TABLE IF NOT EXISTS tasks(task_key TEXT PRIMARY KEY,kind TEXT,chat_id INTEGER,message_id INTEGER,text TEXT,status TEXT,answer TEXT,confidence REAL,error TEXT,created_at TEXT,updated_at TEXT);
 """); DB.commit()
+if "attempt_count" not in [x["name"] for x in DB.execute("PRAGMA table_info(tasks)").fetchall()]:
+ DB.execute("ALTER TABLE tasks ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0")
+ DB.commit()
 app=FastAPI(title="P2 Telegram Agent",version="1.0.1")
-tg=None; qr_task=None; qr_state={"state":"not_started"}; worker_task=None
+tg=None; qr_task=None; qr_state={"state":"not_started"}; worker_task=None; supervisor_task=None
+telegram_handler_client=None
 queue=asyncio.Queue(); stop=asyncio.Event(); my_username=None
+last_telegram_message_at=None; last_task_queued_at=None; last_task_sent_at=None; last_telegram_connected_at=None
 model_call_lock=asyncio.Lock(); model_last_request=0.0
 cfg={"group_id":None,"group_title":None}; BOT="tdsiitmbot"
 MODEL=os.getenv("MODEL","gpt-4.1-mini"); BASE=os.getenv("OPENAI_BASE_URL","https://api.openai.com/v1").rstrip("/")
@@ -54,63 +59,154 @@ def enqueue(kind,cid,mid,text):
  cur=DB.execute("INSERT OR IGNORE INTO tasks VALUES(?,?,?,?,?,'queued',NULL,NULL,NULL,?,?)",(key,kind,int(cid),int(mid),text,ts,ts)); DB.commit()
  if cur.rowcount: queue.put_nowait(key); log.info("Queued %s",key)
 def is_task(text):
- t=(text or "").strip().lower()
- if not t or len(t)<20: return False
- if any(x in t for x in ["no answer was received","accuracy among students","common failures","median time to first correct","results —","notifications are now on","notifications are now off"]): return False
- # Require recognizable task instructions, not just a long bot announcement.
- markers=[
-  "/answer","/submit","deadline","task id","task:","question:","solve","calculate",
-  "compute","determine","find the","what is","which of","how many","how much",
-  "write a file","create a file","create a git","git blob","blob sha","checksum",
-  "crc32","sha-256","sha256","hash of","return the","reply with","submit the",
-  "provide the","identify the","convert ","sort ","encode ","decode ","evaluate "
+ t=(text or "").strip()
+ low=t.lower()
+ if not t: return False
+ ignored=[
+  "notifications are now on","notifications are now off","no answer was received",
+  "accuracy among students","common failures","median time to first correct",
+  "results —","results -","leaderboard","scoreboard","your current score"
  ]
- if any(x in t for x in markers): return True
- return len(t)>=220 and ("?" in t or any(x in t for x in ["input:","output:","expected:","given:"]))
+ if any(x in low for x in ignored): return False
+ # Direct bot DMs are the task channel. Accept unfamiliar and short prompts too;
+ # the model classifies informational messages and real tasks after receipt.
+ return len(t)>=5 or low.startswith(("/answer","/submit"))
+def should_handle_group(text):
+ t=(text or "").lower()
+ mention_self=("@" + my_username.lower()) if my_username else ""
+ return bool(
+  (mention_self and mention_self in t)
+  or ("@"+BOT in t)
+  or re.search(r"\btest[_ -]?agent\b",t)
+  or any(x in t for x in [
+   "agent solve","agent answer","ask the agent","please solve",
+   "can the agent","agent, solve","agent please","solve this"
+  ])
+ )
+
+async def handle_telegram_message(event):
+ global last_telegram_message_at,last_task_queued_at
+ try:
+  if getattr(event,"out",False): return
+  chat=await event.get_chat()
+  text=event.raw_text or ""
+  uname=(getattr(chat,"username",None) or "").lower()
+  is_bot=bool(event.is_private and uname==BOT)
+  is_group=bool(cfg.get("group_id") and int(event.chat_id)==int(cfg["group_id"]))
+  if not is_bot and not is_group: return
+  sender=await event.get_sender()
+  sn=getattr(sender,"username",None) or str(getattr(sender,"id",""))
+  record(event.chat_id,event.id,sn,text,is_group)
+  last_telegram_message_at=now()
+  log.info("Telegram inbound chat=%s message=%s bot_dm=%s p2_group=%s chars=%s",
+   event.chat_id,event.id,is_bot,is_group,len(text))
+  if is_bot and re.search(r"\b(incorrect|wrong answer|try again|not accepted)\b",text,re.I) and event.message.reply_to_msg_id:
+   replied=await tg.get_messages(event.chat_id,ids=event.message.reply_to_msg_id)
+   original_id=(getattr(replied,"reply_to_msg_id",None) or event.message.reply_to_msg_id) if replied else event.message.reply_to_msg_id
+   old=DB.execute("SELECT * FROM tasks WHERE chat_id=? AND message_id=?",(event.chat_id,original_id)).fetchone()
+   if old and old["status"] in ("sent","needs_review","failed"):
+    DB.execute("UPDATE tasks SET status='queued',error=?,updated_at=? WHERE task_key=?",
+     ("Bot feedback: "+text[:1000],now(),old["task_key"])); DB.commit()
+    queue.put_nowait(old["task_key"]); last_task_queued_at=now()
+    log.info("Queued retry after bot rejection for %s",old["task_key"])
+  elif is_bot and is_task(text):
+   key=f"{event.chat_id}:{event.id}"
+   before=DB.execute("SELECT COUNT(*) n FROM tasks WHERE task_key=?",(key,)).fetchone()["n"]
+   enqueue("bot",event.chat_id,event.id,text)
+   if before==0: last_task_queued_at=now()
+  elif is_group and should_handle_group(text) and is_task(text):
+   key=f"{event.chat_id}:{event.id}"
+   before=DB.execute("SELECT COUNT(*) n FROM tasks WHERE task_key=?",(key,)).fetchone()["n"]
+   enqueue("group",event.chat_id,event.id,text)
+   if before==0: last_task_queued_at=now()
+  else:
+   log.info("Telegram inbound recorded but not task-triggering chat=%s message=%s",event.chat_id,event.id)
+ except Exception:
+  log.exception("Telegram update failed")
+
 async def install_handlers():
- global my_username
- me=await tg.get_me(); my_username=me.username
- @tg.on(events.NewMessage(incoming=True))
- async def on_message(event):
-  try:
-   if getattr(event,"out",False): return
-   chat=await event.get_chat(); text=event.raw_text or ""; uname=(getattr(chat,"username",None) or "").lower()
-   is_bot=bool(event.is_private and uname==BOT)
-   is_group=bool(cfg.get("group_id") and int(event.chat_id)==int(cfg["group_id"]))
-   if not is_bot and not is_group: return
-   sender=await event.get_sender(); sn=getattr(sender,"username",None) or str(getattr(sender,"id",""))
-   record(event.chat_id,event.id,sn,text,is_group)
-   if is_bot and re.search(r"\b(incorrect|wrong answer|try again|not accepted)\b",text,re.I) and event.message.reply_to_msg_id:
-    replied=await tg.get_messages(event.chat_id,ids=event.message.reply_to_msg_id)
-    original_id=(getattr(replied,"reply_to_msg_id",None) or event.message.reply_to_msg_id) if replied else event.message.reply_to_msg_id
-    old=DB.execute("SELECT * FROM tasks WHERE chat_id=? AND message_id=?",(event.chat_id,original_id)).fetchone()
-    if old and old["status"] in ("sent","needs_review"):
-     DB.execute("UPDATE tasks SET status='queued',error=?,updated_at=? WHERE task_key=?",("Bot feedback: "+text[:1000],now(),old["task_key"])); DB.commit(); queue.put_nowait(old["task_key"])
-   elif is_bot and is_task(text): enqueue("bot",event.chat_id,event.id,text)
-   elif is_group:
-    mention=("@" + my_username.lower()) if my_username else ""; t=text.lower()
-    if ((mention and mention in t) or any(k in t for k in ["agent solve","agent answer","ask the agent","please solve","can the agent"])) and is_task(text):
-     enqueue("group",event.chat_id,event.id,text)
-  except Exception: log.exception("Telegram update failed")
+ global my_username,telegram_handler_client
+ me=await tg.get_me()
+ my_username=me.username
+ if telegram_handler_client is not tg:
+  tg.add_event_handler(handle_telegram_message,events.NewMessage(incoming=True))
+  telegram_handler_client=tg
+  log.info("Telegram incoming-message handler installed for %s",my_username or "account")
+
 async def notifications_on():
- try: await tg.send_message("@"+BOT,"/notifications on"); log.info("Enabled bot notifications.")
- except Exception as e: log.warning("Could not enable notifications: %s",type(e).__name__)
+ try:
+  await tg.send_message("@"+BOT,"/notifications on")
+  log.info("Enabled bot notifications.")
+ except Exception as e:
+  log.warning("Could not enable bot notifications: %s",type(e).__name__)
+
 async def connect():
- global tg
- aid=os.getenv("TELEGRAM_API_ID","").strip(); ah=os.getenv("TELEGRAM_API_HASH","").strip()
+ global tg,telegram_handler_client,last_telegram_connected_at
+ aid=os.getenv("TELEGRAM_API_ID","").strip()
+ ah=os.getenv("TELEGRAM_API_HASH","").strip()
  if not aid or not ah: raise RuntimeError("Add TELEGRAM_API_ID and TELEGRAM_API_HASH in Railway variables.")
- if tg and tg.is_connected(): return tg
- tg=TelegramClient(SESSION,int(aid),ah,connection_retries=10,auto_reconnect=True); await tg.connect()
- if await tg.is_user_authorized(): await install_handlers(); await notifications_on(); start_worker()
+ if tg and tg.is_connected():
+  if await tg.is_user_authorized():
+   await install_handlers()
+   start_worker()
+  return tg
+ if tg:
+  try: await tg.disconnect()
+  except Exception: pass
+ tg=TelegramClient(SESSION,int(aid),ah,connection_retries=10,auto_reconnect=True,retry_delay=5)
+ telegram_handler_client=None
+ await tg.connect()
+ if await tg.is_user_authorized():
+  await install_handlers()
+  await notifications_on()
+  start_worker()
+  last_telegram_connected_at=now()
+  log.info("Telegram session connected and authorized.")
+ else:
+  log.error("Telegram client connected but session is not authorized.")
  return tg
+
 def start_worker():
  global worker_task
  if worker_task is None or worker_task.done():
-  # Restore queued work because the in-memory Queue is lost on container restart.
+  if worker_task and not worker_task.cancelled():
+   try:
+    exc=worker_task.exception()
+    if exc: log.error("Previous task worker exited: %s",type(exc).__name__,exc_info=exc)
+   except Exception: pass
+  while not queue.empty():
+   try: queue.get_nowait(); queue.task_done()
+   except asyncio.QueueEmpty: break
   pending=DB.execute("SELECT task_key FROM tasks WHERE status IN ('queued','processing') ORDER BY created_at").fetchall()
-  DB.execute("UPDATE tasks SET status='queued',updated_at=? WHERE status='processing'",(now(),)); DB.commit()
+  DB.execute("UPDATE tasks SET status='queued',updated_at=? WHERE status='processing'",(now(),))
+  DB.commit()
   for item in pending: queue.put_nowait(item["task_key"])
-  worker_task=asyncio.create_task(task_worker())
+  worker_task=asyncio.create_task(task_worker(),name="p2-task-worker")
+  log.info("Task worker started; restored %d pending task(s)",len(pending))
+
+async def runtime_supervisor():
+ log.info("Runtime supervisor started.")
+ while not stop.is_set():
+  try:
+   connected=bool(tg and tg.is_connected())
+   authorized=bool(connected and await tg.is_user_authorized())
+   if not authorized:
+    log.warning("Telegram not ready; reconnecting through supervisor.")
+    await connect()
+    connected=bool(tg and tg.is_connected())
+    authorized=bool(connected and await tg.is_user_authorized())
+    if authorized: await catchup()
+   if authorized:
+    await install_handlers()
+    if worker_task is None or worker_task.done(): start_worker()
+   else:
+    log.error("Telegram supervisor could not establish an authorized session.")
+  except asyncio.CancelledError:
+   raise
+  except Exception:
+   log.exception("Runtime supervisor iteration failed; will retry.")
+  await asyncio.sleep(15)
+ log.info("Runtime supervisor stopped.")
 async def finish_qr(q):
  global qr_state
  try:
