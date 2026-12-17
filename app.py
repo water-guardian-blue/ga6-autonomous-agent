@@ -75,6 +75,7 @@ def is_task(text):
   "results —","results -","leaderboard","scoreboard","your current score"
  ]
  if any(x in low for x in ignored): return False
+ if "notification" in low and any(x in low for x in ["enabled","disabled","success","settings","turned on","turned off"]): return False
  # Direct bot DMs are the task channel. Accept unfamiliar and short prompts too;
  # the model classifies informational messages and real tasks after receipt.
  return len(t)>=5 or low.startswith(("/answer","/submit"))
@@ -563,14 +564,9 @@ async def catchup():
 async def startup():
  global supervisor_task
  load_cfg()
- if os.getenv("TELEGRAM_API_ID") and os.getenv("TELEGRAM_API_HASH") and Path(SESSION+".session").exists():
-  try:
-   await connect()
-   if tg and await tg.is_user_authorized(): await catchup()
-  except Exception:
-   log.exception("Initial Telegram connect failed; supervisor will keep retrying.")
+ # Schedule recovery first; a slow/unavailable Telegram handshake must not block web startup.
  supervisor_task=asyncio.create_task(runtime_supervisor(),name="p2-runtime-supervisor")
- log.info("P2 service startup complete; runtime supervisor scheduled.")
+ log.info("P2 service startup complete; persistent runtime supervisor scheduled.")
 
 @app.on_event("shutdown")
 async def shutdown():
