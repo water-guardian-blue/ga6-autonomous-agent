@@ -6,7 +6,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from telethon import TelegramClient,events
 from telethon.errors import SessionPasswordNeededError
-from telethon.errors.rpcerrorlist import QRCodeExpiredError
+
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL","INFO"),format="%(asctime)s %(levelname)s %(message)s")
 log=logging.getLogger("p2-agent")
@@ -98,7 +98,7 @@ async def finish_qr(q):
   if not await tg.is_user_authorized(): raise RuntimeError("Telegram authorization incomplete.")
   await install_handlers(); await notifications_on(); start_worker(); qr_state={"state":"authorized"}
  except SessionPasswordNeededError: qr_state={"state":"two_factor_required"}
- except QRCodeExpiredError: qr_state={"state":"expired"}
+ except asyncio.TimeoutError: qr_state={"state":"expired"}
  except Exception as e: qr_state={"state":"error","message":type(e).__name__}; log.exception("QR auth failed")
 async def list_groups():
  if not tg or not await tg.is_user_authorized(): raise HTTPException(409,"Connect Telegram first.")
