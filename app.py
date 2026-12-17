@@ -410,7 +410,7 @@ async def health(): return {"status":"ok"}
 @app.get("/status")
 async def public_status():
  s=await get_status()
- return {k:s[k] for k in ["service","telegram_connected","telegram_authorized","telegram_api_configured","bot","group_title","group_selected","model_configured","git_available","model","utc"]}
+ return {k:s[k] for k in ["service","telegram_connected","telegram_authorized","telegram_api_configured","bot","group_title","group_selected","model_configured","git_available","model","tasks","utc"]}
 @app.get("/api/status")
 async def api_status(authorization:str|None=Header(default=None)):
  admin(authorization); return await get_status()
