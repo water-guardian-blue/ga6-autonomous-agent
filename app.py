@@ -243,7 +243,7 @@ async def model(messages,tools=True):
    for c in calls:
     try: result=await call_tool(c["function"]["name"],json.loads(c["function"]["arguments"] or "{}"))
     except Exception as e: result={"error":type(e).__name__+": "+str(e)[:1000]}
-    messages.append({"role":"tool","tool_call_id":c["id"],"content":json.dumps(result,ensure_ascii=False)[:10000]})
+    messages.append({"role":"tool","tool_call_id":c["id"],"content":json.dumps(result,ensure_ascii=False)[:4000]})
  raise RuntimeError("Tool-call limit reached.")
 def parse_json(s):
  try: return json.loads(s)
@@ -270,20 +270,23 @@ async def read_attachment(cid,mid,prompt):
       images.append({"type":"image_url","image_url":{"url":"data:"+mime+";base64,"+base64.b64encode(raw).decode()}})
      elif suffix==".pdf":
       from pypdf import PdfReader
-      prompt+="\nPDF text:\n"+"\n".join(p.extract_text() or "" for p in PdfReader(str(p)).pages[:30])[:25000]
-     elif suffix in [".txt",".csv",".json",".md",".log"]: prompt+="\nAttachment text:\n"+raw.decode("utf-8","replace")[:20000]
+      prompt+="\nPDF text:\n"+"\n".join(p.extract_text() or "" for p in PdfReader(str(p)).pages[:20])[:8000]
+     elif suffix in [".txt",".csv",".json",".md",".log"]: prompt+="\nAttachment text:\n"+raw.decode("utf-8","replace")[:8000]
      else: prompt+="\n[Attachment received; format not parsed.]"
    finally: shutil.rmtree(folder,ignore_errors=True)
  except Exception: log.exception("Attachment parse failed")
  return prompt,images
 async def solve(row):
- prompt="Current UTC time: "+now()+"\nTask message:\n"+row["text"]
+  task_text=str(row["text"] or "")
+  prompt="Current UTC time: "+now()+"\nTask message:\n"+task_text[:12000]
+  if len(task_text)>12000: prompt+="\n[Task message truncated after 12,000 characters.]"
  if row["error"] and "Bot feedback:" in row["error"]:
   prompt+="\n\nFeedback on the previous submission; revise accordingly:\n"+row["error"]
   if row["answer"]: prompt+="\nPrevious answer:\n"+row["answer"]
- ctx=await group_context(row["chat_id"],row["message_id"])
- if ctx: prompt+="\n\nRecent P2 group context:\n"+ctx[-12000:]
- prompt,images=await read_attachment(row["chat_id"],row["message_id"],prompt)
+  prompt,images=await read_attachment(row["chat_id"],row["message_id"],prompt)
+  ctx=await group_context(row["chat_id"],row["message_id"])
+  context_limit=800 if images else 3000
+  if ctx: prompt+="\n\nRecent P2 group context:\n"+ctx[-context_limit:]
  content=[{"type":"text","text":prompt}]+images if images else prompt
  proposal=parse_json(await model([{"role":"system","content":SYSTEM},{"role":"user","content":content}],True))
  answer=str(proposal.get("answer") or "").strip(); confidence=float(proposal.get("confidence",0))
