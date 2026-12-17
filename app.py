@@ -28,7 +28,7 @@ app=FastAPI(title="P2 Telegram Agent",version="1.0.1")
 tg=None; qr_task=None; qr_state={"state":"not_started"}; worker_task=None; supervisor_task=None
 telegram_handler_client=None
 queue=asyncio.Queue(); stop=asyncio.Event(); my_username=None
-last_telegram_message_at=None; last_task_queued_at=None; last_task_sent_at=None; last_telegram_connected_at=None
+last_telegram_message_at=None; last_task_queued_at=None; last_task_sent_at=None; last_telegram_connected_at=None; last_telegram_heartbeat_at=None
 model_call_lock=asyncio.Lock(); model_last_request=0.0
 cfg={"group_id":None,"group_title":None,"notifications_enabled":False}; BOT="tdsiitmbot"
 MODEL=os.getenv("MODEL","gpt-4.1-mini"); BASE=os.getenv("OPENAI_BASE_URL","https://api.openai.com/v1").rstrip("/")
@@ -57,7 +57,8 @@ async def get_status():
  "last_telegram_message_at":last_telegram_message_at,
  "last_task_queued_at":last_task_queued_at,
  "last_task_sent_at":last_task_sent_at,
- "last_telegram_connected_at":last_telegram_connected_at,"utc":now()}
+ "last_telegram_connected_at":last_telegram_connected_at,
+ "last_telegram_heartbeat_at":last_telegram_heartbeat_at,"utc":now()}
 def record(cid,mid,sender,text,is_group):
  cur=DB.execute("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?,?)",(int(cid),int(mid),sender or "",text or "",now(),int(is_group))); DB.commit()
  return cur.rowcount==1
@@ -199,6 +200,8 @@ def start_worker():
   log.info("Task worker started; restored %d pending task(s)",len(pending))
 
 async def runtime_supervisor():
+ global last_telegram_heartbeat_at
+ last_heartbeat_monotonic=0.0
  log.info("Runtime supervisor started.")
  while not stop.is_set():
   try:
@@ -213,6 +216,15 @@ async def runtime_supervisor():
    if authorized:
     await install_handlers()
     if worker_task is None or worker_task.done(): start_worker()
+    loop=asyncio.get_running_loop()
+    if loop.time()-last_heartbeat_monotonic>=240:
+     try:
+      await tg.get_me()
+      last_heartbeat_monotonic=loop.time()
+      last_telegram_heartbeat_at=now()
+      log.info("Telegram keepalive succeeded.")
+     except Exception:
+      log.exception("Telegram keepalive failed; supervisor will retry.")
    else:
     log.error("Telegram supervisor could not establish an authorized session.")
   except asyncio.CancelledError:
@@ -592,7 +604,7 @@ async def health(): return {"status":"ok"}
 @app.get("/status")
 async def public_status():
  s=await get_status()
- return {k:s[k] for k in ["service","telegram_connected","telegram_authorized","telegram_api_configured","bot","group_title","group_selected","model_configured","git_available","model","tasks","worker_running","supervisor_running","telegram_handler_ready","last_telegram_message_at","last_task_queued_at","last_task_sent_at","last_telegram_connected_at","utc"]}
+ return {k:s[k] for k in ["service","telegram_connected","telegram_authorized","telegram_api_configured","bot","group_title","group_selected","model_configured","git_available","model","tasks","worker_running","supervisor_running","telegram_handler_ready","last_telegram_message_at","last_task_queued_at","last_task_sent_at","last_telegram_connected_at","last_telegram_heartbeat_at","utc"]}
 @app.get("/api/status")
 async def api_status(authorization:str|None=Header(default=None)):
  admin(authorization); return await get_status()
