@@ -215,7 +215,11 @@ async def read_attachment(cid,mid,prompt):
  except Exception: log.exception("Attachment parse failed")
  return prompt,images
 async def solve(row):
- prompt="Task message:\n"+row["text"]; ctx=await group_context(row["chat_id"],row["message_id"])
+ prompt="Task message:\n"+row["text"]
+ if row["error"] and "Bot feedback:" in row["error"]:
+  prompt+="\n\nFeedback on the previous submission; revise accordingly:\n"+row["error"]
+  if row["answer"]: prompt+="\nPrevious answer:\n"+row["answer"]
+ ctx=await group_context(row["chat_id"],row["message_id"])
  if ctx: prompt+="\n\nRecent P2 group context:\n"+ctx[-12000:]
  prompt,images=await read_attachment(row["chat_id"],row["message_id"],prompt)
  content=[{"type":"text","text":prompt}]+images if images else prompt
