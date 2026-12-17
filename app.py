@@ -168,20 +168,20 @@ async def web_search(query):
   r=await h.post("https://api.tavily.com/search",json={"api_key":key,"query":query,"max_results":6,"search_depth":"advanced"}); r.raise_for_status()
   return {"results":[{"title":x.get("title"),"url":x.get("url"),"content":x.get("content")} for x in r.json().get("results",[])]}
 def normalize_tool_name(name):
- n=re.sub(r"\\s+"," ",str(name or "").strip().lower())
+ n=re.sub(r"\s+"," ",str(name or "").strip().lower())
  aliases={"python exec":"python_exec","python":"python_exec","git blob task":"git_blob_task","git_blob":"git_blob_task","web search":"web_search","browser search":"web_search"}
  return aliases.get(n,n.replace(" ","_"))
 
 def recover_malformed_tool_call(response):
  try: failed=str(response.json().get("error",{}).get("failed_generation",""))
  except Exception: return None
- fm=re.search(r"<function=([^>\\r\\n]+)>",failed)
+ fm=re.search(r"<function=([^>\r\n]+)>",failed)
  if not fm: return None
  name=normalize_tool_name(fm.group(1))
  if name not in {"python_exec","git_blob_task","web_search"}: return None
  args={}
- for pm in re.finditer(r"<parameter=([^>\\r\\n]+)>(.*?)</parameter>",failed,re.S):
-  args[pm.group(1).strip()]=pm.group(2).strip("\\r\\n")
+ for pm in re.finditer(r"<parameter=([^>\r\n]+)>(.*?)</parameter>",failed,re.S):
+  args[pm.group(1).strip()]=pm.group(2).strip("\r\n")
  if not args: return None
  return name,args
 
@@ -209,7 +209,7 @@ def groq_retry_delay(response,attempt):
  # Groq sometimes provides the precise delay only in the JSON error body.
  try:
   detail=response.json().get("error",{}).get("message","")
-  match=re.search(r"try again in\\s+(\\d+(?:\\.\\d+)?)\\s*(ms|s)",str(detail),re.I)
+  match=re.search(r"try again in\s+(\\d+(?:\.\\d+)?)\s*(ms|s)",str(detail),re.I)
   if match:
    retry_after=max(retry_after,float(match.group(1))/(1000 if match.group(2).lower()=="ms" else 1))
  except Exception: pass
