@@ -204,7 +204,7 @@ async def model(messages,tools=True):
  if not key: raise RuntimeError("OPENAI_API_KEY missing from Railway variables.")
  async with httpx.AsyncClient(timeout=80) as h:
   for _ in range(9):
-   p={"model":MODEL,"messages":messages,"temperature":0.1}
+   p={"model":MODEL,"messages":messages,"temperature":0.1,"max_completion_tokens":900}
    if tools: p.update({"tools":TOOLS,"tool_choice":"auto"})
    r=None
    for attempt in range(5):
@@ -217,6 +217,8 @@ async def model(messages,tools=True):
      r=await h.post(BASE+"/chat/completions",headers={"Authorization":"Bearer "+key},json=p)
     if r.status_code==429:
      detail=r.text[:1200]
+     if "output tokens per minute" in detail.lower():
+      raise httpx.HTTPStatusError("Groq output-token limit 429: "+detail,request=r.request,response=r)
      wait=groq_retry_delay(r,attempt)
      if attempt<4 and wait is not None:
       log.warning("Groq 429; retrying in %.1fs. body=%s remaining_tokens=%s reset_tokens=%s remaining_requests=%s reset_requests=%s",
@@ -232,7 +234,7 @@ async def model(messages,tools=True):
      log.warning("Groq server error %s; retrying in %ss",r.status_code,wait)
      await asyncio.sleep(wait)
      continue
-    r.raise_for_status()
+     if r.is_error: raise httpx.HTTPStatusError("Groq API "+str(r.status_code)+": "+r.text[:1200],request=r.request,response=r)
     break
    payload=r.json()
    m=payload["choices"][0]["message"]; calls=m.get("tool_calls") or []
