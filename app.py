@@ -161,7 +161,7 @@ async def web_search(query):
 TOOLS=[
  {"type":"function","function":{"name":"python_exec","description":"Run short resource-limited Python calculations. Only common standard-library modules; no shell, filesystem or network access.","parameters":{"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}}},
  {"type":"function","function":{"name":"git_blob_task","description":"Create temporary Git repo and commit an exact UTF-8 file. Returns Git blob SHA and commit SHA, preserving whitespace/newlines.","parameters":{"type":"object","properties":{"filename":{"type":"string"},"content":{"type":"string"}},"required":["filename","content"]}}},
- {"type":"function","function":{"name":"web_search","description":"Search current public web facts using Tavily.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}]
+ {"type":"function","function":{"name":"web_search","description":"Search current public web facts using Tavily.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}}]
 async def call_tool(n,a):
  if n=="python_exec": return await asyncio.to_thread(python_exec,a["code"])
  if n=="git_blob_task": return await asyncio.to_thread(git_blob,a["filename"],a["content"])
