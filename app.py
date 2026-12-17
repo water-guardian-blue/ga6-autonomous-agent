@@ -10,7 +10,10 @@ from telethon.errors import SessionPasswordNeededError
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL","INFO"),format="%(asctime)s %(levelname)s %(message)s")
 log=logging.getLogger("p2-agent")
-DATA=Path(os.getenv("DATA_DIR","/data")); DATA.mkdir(parents=True,exist_ok=True)
+# Railway volumes are root-owned; RAILWAY_RUN_UID=0 is set on the service.
+# Keep the mounted directory and all newly-created session/database files private.
+os.umask(0o077)
+DATA=Path(os.getenv("DATA_DIR","/data")); DATA.mkdir(parents=True,exist_ok=True); os.chmod(DATA,0o700)
 SESSION=str(DATA/"telegram")
 DB=sqlite3.connect(DATA/"agent.sqlite3",check_same_thread=False); DB.row_factory=sqlite3.Row
 DB.execute("PRAGMA journal_mode=WAL")
