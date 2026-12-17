@@ -115,7 +115,7 @@ def python_exec(code):
    if any(x not in allowed for x in roots): raise ValueError("Only common calculation/data standard-library modules may be imported.")
   if isinstance(n,ast.Attribute) and n.attr.startswith("__"): raise ValueError("Dunder attributes blocked.")
   if isinstance(n,ast.Name) and n.id in {"open","eval","exec","compile","input","globals","locals","breakpoint","__import__"}: raise ValueError("Restricted builtin.")
-runner=r'''
+ runner=r'''
 import builtins,sys
 allowed={"abs","all","any","bool","dict","enumerate","filter","float","int","len","list","map","max","min","print","range","repr","reversed","round","set","sorted","str","sum","tuple","type","zip","isinstance","Exception","ValueError"}
 safe={k:getattr(builtins,k) for k in allowed}
