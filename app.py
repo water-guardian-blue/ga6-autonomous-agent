@@ -120,7 +120,7 @@ async def group_context(cid,mid):
  rows=DB.execute("SELECT sender,text FROM messages WHERE chat_id=? AND message_id<? ORDER BY message_id DESC LIMIT 35",(int(cid),int(mid))).fetchall()
  return "\n".join(f"{r['sender']}: {r['text']}" for r in reversed(rows) if r["text"])
 def python_exec(code):
- tree=ast.parse(code,mode="exec"); allowed={"math","statistics","json","re","collections","itertools","functools","operator","datetime","decimal","fractions","csv"}
+ tree=ast.parse(code,mode="exec"); allowed={"math","statistics","json","re","collections","itertools","functools","operator","datetime","decimal","fractions","csv","hashlib","zlib","binascii","struct","base64"}
  for n in ast.walk(tree):
   if isinstance(n,(ast.Import,ast.ImportFrom)):
    roots=[x.name.split(".")[0] for x in n.names] if isinstance(n,ast.Import) else [(n.module or "").split(".")[0]]
@@ -131,7 +131,7 @@ def python_exec(code):
 import builtins,sys
 allowed={"abs","all","any","bool","dict","enumerate","filter","float","int","len","list","map","max","min","print","range","repr","reversed","round","set","sorted","str","sum","tuple","type","zip","isinstance","Exception","ValueError"}
 safe={k:getattr(builtins,k) for k in allowed}
-mods={n:__import__(n) for n in ["math","statistics","json","re","collections","itertools","functools","operator","datetime","decimal","fractions","csv"]}
+mods={n:__import__(n) for n in ["math","statistics","json","re","collections","itertools","functools","operator","datetime","decimal","fractions","csv","hashlib","zlib","binascii","struct","base64"]}
 def safe_import(name,*a):
  root=name.split(".")[0]
  if root not in mods: raise ImportError("Module not allowed")
