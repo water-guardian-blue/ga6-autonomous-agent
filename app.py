@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS tasks(task_key TEXT PRIMARY KEY,kind TEXT,chat_id INT
 app=FastAPI(title="P2 Telegram Agent",version="1.0.1")
 tg=None; qr_task=None; qr_state={"state":"not_started"}; worker_task=None
 queue=asyncio.Queue(); stop=asyncio.Event(); my_username=None
+model_call_lock=asyncio.Lock(); model_last_request=0.0
 cfg={"group_id":None,"group_title":None}; BOT="tdsiitmbot"
 MODEL=os.getenv("MODEL","gpt-4.1-mini"); BASE=os.getenv("OPENAI_BASE_URL","https://api.openai.com/v1").rstrip("/")
 
@@ -175,15 +176,66 @@ async def call_tool(n,a):
  if n=="git_blob_task": return await asyncio.to_thread(git_blob,a["filename"],a["content"])
  if n=="web_search": return await web_search(a["query"])
  return {"error":"Unknown tool"}
+def reset_seconds(value):
+ if not value: return 0.0
+ try: return max(0.0,float(value))
+ except (TypeError,ValueError): pass
+ total=0.0
+ for amount,unit in re.findall(r"(\\d+(?:\\.\\d+)?)(h|m|s)",str(value).lower()):
+  total+=float(amount)*({"h":3600,"m":60,"s":1}[unit])
+ return total
+
+def groq_retry_delay(response,attempt):
+ headers=response.headers
+ retry_after=reset_seconds(headers.get("retry-after"))
+ remaining_tokens=headers.get("x-ratelimit-remaining-tokens")
+ remaining_requests=headers.get("x-ratelimit-remaining-requests")
+ token_wait=reset_seconds(headers.get("x-ratelimit-reset-tokens")) if remaining_tokens=="0" else 0.0
+ request_wait=reset_seconds(headers.get("x-ratelimit-reset-requests")) if remaining_requests=="0" else 0.0
+ # A depleted daily request quota is not a short burst; do not keep retrying it.
+ if remaining_requests=="0" and request_wait>120: return None
+ wait=max(retry_after,token_wait,request_wait)
+ if wait<=0: wait=min(2**attempt+1,30)
+ return min(wait+0.5,120)
+
 async def model(messages,tools=True):
+ global model_last_request
  key=os.getenv("OPENAI_API_KEY","")
  if not key: raise RuntimeError("OPENAI_API_KEY missing from Railway variables.")
  async with httpx.AsyncClient(timeout=80) as h:
   for _ in range(9):
    p={"model":MODEL,"messages":messages,"temperature":0.1}
    if tools: p.update({"tools":TOOLS,"tool_choice":"auto"})
-   r=await h.post(BASE+"/chat/completions",headers={"Authorization":"Bearer "+key},json=p); r.raise_for_status()
-   m=r.json()["choices"][0]["message"]; calls=m.get("tool_calls") or []
+   r=None
+   for attempt in range(5):
+    # Keep a little below Groq's 10 RPM free-tier limit. All calls share this lock.
+    async with model_call_lock:
+     loop=asyncio.get_running_loop()
+     pause=7.0-(loop.time()-model_last_request)
+     if pause>0: await asyncio.sleep(pause)
+     model_last_request=loop.time()
+     r=await h.post(BASE+"/chat/completions",headers={"Authorization":"Bearer "+key},json=p)
+    if r.status_code==429:
+     detail=r.text[:1200]
+     wait=groq_retry_delay(r,attempt)
+     if attempt<4 and wait is not None:
+      log.warning("Groq 429; retrying in %.1fs. body=%s remaining_tokens=%s reset_tokens=%s remaining_requests=%s reset_requests=%s",
+       wait,detail,r.headers.get("x-ratelimit-remaining-tokens"),r.headers.get("x-ratelimit-reset-tokens"),
+       r.headers.get("x-ratelimit-remaining-requests"),r.headers.get("x-ratelimit-reset-requests"))
+      await asyncio.sleep(wait)
+      continue
+     raise httpx.HTTPStatusError("Groq rate limit 429: "+detail+"; remaining_tokens="+str(r.headers.get("x-ratelimit-remaining-tokens"))+
+      "; reset_tokens="+str(r.headers.get("x-ratelimit-reset-tokens"))+"; remaining_requests="+str(r.headers.get("x-ratelimit-remaining-requests"))+
+      "; reset_requests="+str(r.headers.get("x-ratelimit-reset-requests")),request=r.request,response=r)
+    if r.status_code in (500,502,503,504) and attempt<2:
+     wait=min(2**attempt+1,15)
+     log.warning("Groq server error %s; retrying in %ss",r.status_code,wait)
+     await asyncio.sleep(wait)
+     continue
+    r.raise_for_status()
+    break
+   payload=r.json()
+   m=payload["choices"][0]["message"]; calls=m.get("tool_calls") or []
    if not calls: return m.get("content") or ""
    messages.append({"role":"assistant","content":m.get("content"),"tool_calls":calls})
    for c in calls:
