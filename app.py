@@ -209,7 +209,7 @@ def groq_retry_delay(response,attempt):
  # Groq sometimes provides the precise delay only in the JSON error body.
  try:
   detail=response.json().get("error",{}).get("message","")
-  match=re.search(r"try again in\s+(\\d+(?:\.\\d+)?)\s*(ms|s)",str(detail),re.I)
+  match=re.search(r"try again in\s+(\d+(?:\.\d+)?)\s*(ms|s)",str(detail),re.I)
   if match:
    retry_after=max(retry_after,float(match.group(1))/(1000 if match.group(2).lower()=="ms" else 1))
  except Exception: pass
