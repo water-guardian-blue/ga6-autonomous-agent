@@ -215,7 +215,12 @@ def groq_retry_delay(response,attempt):
  except Exception: pass
  remaining_tokens=headers.get("x-ratelimit-remaining-tokens")
  remaining_requests=headers.get("x-ratelimit-remaining-requests")
- token_wait=reset_seconds(headers.get("x-ratelimit-reset-tokens")) if remaining_tokens=="0" else 0.0
+ # For ITPM rejections, the remaining-token counter can be positive but
+ # smaller than this request. Honor the full token-window reset header.
+ input_tpm=False
+ try: input_tpm="input tokens per minute" in str(response.json().get("error",{}).get("message","")).lower()
+ except Exception: pass
+ token_wait=reset_seconds(headers.get("x-ratelimit-reset-tokens")) if (remaining_tokens=="0" or input_tpm) else 0.0
  request_wait=reset_seconds(headers.get("x-ratelimit-reset-requests")) if remaining_requests=="0" else 0.0
  # A depleted daily request quota is not a short burst; do not keep retrying it.
  if remaining_requests=="0" and request_wait>120: return None
