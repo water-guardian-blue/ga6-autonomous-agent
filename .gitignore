@@ -2,8 +2,9 @@ __pycache__/
 *.py[cod]
 .env
 .env.*
-!.env.example
-storage_state.json
-auth_state.json
+*.session
+*.session-journal
+*.sqlite3
 /data/
-playwright/.cache/
+.pytest_cache/
+.venv/
