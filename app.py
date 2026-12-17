@@ -98,7 +98,7 @@ def start_worker():
  if worker_task is None or worker_task.done():
   # Restore queued work because the in-memory Queue is lost on container restart.
   pending=DB.execute("SELECT task_key FROM tasks WHERE status IN ('queued','processing') ORDER BY created_at").fetchall()
-   DB.execute("UPDATE tasks SET status='queued',updated_at=? WHERE status='processing'",(now(),)); DB.commit()
+  DB.execute("UPDATE tasks SET status='queued',updated_at=? WHERE status='processing'",(now(),)); DB.commit()
   for item in pending: queue.put_nowait(item["task_key"])
   worker_task=asyncio.create_task(task_worker())
 async def finish_qr(q):
