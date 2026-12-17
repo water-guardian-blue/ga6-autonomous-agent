@@ -47,16 +47,26 @@ async def get_status():
  "group_title":cfg.get("group_title"),"group_selected":bool(cfg.get("group_id")),"model_configured":bool(os.getenv("OPENAI_API_KEY")),
  "git_available":bool(shutil.which("git")),"model":MODEL,"tasks":counts,"utc":now()}
 def record(cid,mid,sender,text,is_group):
- DB.execute("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?,?)",(int(cid),int(mid),sender or "",text or "",now(),int(is_group))); DB.commit()
+ cur=DB.execute("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?,?)",(int(cid),int(mid),sender or "",text or "",now(),int(is_group))); DB.commit()
+ return cur.rowcount==1
 def enqueue(kind,cid,mid,text):
  key=f"{cid}:{mid}"; ts=now()
  cur=DB.execute("INSERT OR IGNORE INTO tasks VALUES(?,?,?,?,?,'queued',NULL,NULL,NULL,?,?)",(key,kind,int(cid),int(mid),text,ts,ts)); DB.commit()
  if cur.rowcount: queue.put_nowait(key); log.info("Queued %s",key)
 def is_task(text):
  t=(text or "").strip().lower()
- # New Project 2 prompts can use unknown wording; process substantive bot messages.
- if not t or any(x in t for x in ["no answer was received","accuracy among students","common failures","median time to first correct","results —","notifications are now on"]): return False
- return len(t) >= 12
+ if not t or len(t)<20: return False
+ if any(x in t for x in ["no answer was received","accuracy among students","common failures","median time to first correct","results —","notifications are now on","notifications are now off"]): return False
+ # Require recognizable task instructions, not just a long bot announcement.
+ markers=[
+  "/answer","/submit","deadline","task id","task:","question:","solve","calculate",
+  "compute","determine","find the","what is","which of","how many","how much",
+  "write a file","create a file","create a git","git blob","blob sha","checksum",
+  "crc32","sha-256","sha256","hash of","return the","reply with","submit the",
+  "provide the","identify the","convert ","sort ","encode ","decode ","evaluate "
+ ]
+ if any(x in t for x in markers): return True
+ return len(t)>=220 and ("?" in t or any(x in t for x in ["input:","output:","expected:","given:"]))
 async def install_handlers():
  global my_username
  me=await tg.get_me(); my_username=me.username
@@ -337,12 +347,14 @@ async def solve(row):
  content=[{"type":"text","text":prompt}]+images if images else prompt
  proposal=parse_json(await model([{"role":"system","content":SYSTEM},{"role":"user","content":content}],True))
  answer=str(proposal.get("answer") or "").strip(); confidence=float(proposal.get("confidence",0))
+ log.info("Task %s proposal kind=%s confidence=%.2f answer_chars=%d",row["task_key"],proposal.get("kind"),confidence,len(answer))
  if proposal.get("kind")!="solve" or not answer: return {"send":False,"confidence":confidence,"note":str(proposal.get("note",""))}
  audit=("Independently verify this exact proposed Telegram submission. Check every value, task id, prescribed /answer prefix, syntax, arithmetic, completeness and whitespace. "
  "Do not assume it is right. Return JSON only {\"verdict\":\"correct|incorrect|uncertain\",\"answer\":\"complete corrected submission\","
  "\"confidence\":0.0,\"note\":\"brief audit\"}.\nTASK:\n"+prompt+"\nPROPOSED:\n"+answer)
  v=parse_json(await model([{"role":"system","content":"You are a strict independent verifier. Do not rubber-stamp answers."},{"role":"user","content":audit}],False))
  verdict=v.get("verdict","uncertain"); final=str(v.get("answer") or answer).strip(); conf=min(confidence,float(v.get("confidence",0)))
+ log.info("Task %s verifier verdict=%s confidence=%.2f",row["task_key"],verdict,conf)
  if verdict=="incorrect" and final and final!=answer:
   v2=parse_json(await model([{"role":"system","content":"Audit and correct the submission if needed. JSON only."},
    {"role":"user","content":audit+"\nFirst verifier suggested:\n"+final+"\nCheck once more."}],False))
@@ -382,6 +394,7 @@ async def task_worker():
    if not result["send"]:
     DB.execute("UPDATE tasks SET status='needs_review',confidence=?,error=?,updated_at=? WHERE task_key=?",
      (result["confidence"],result["note"],now(),key)); DB.commit()
+    log.warning("Task %s held for review confidence=%.2f",key,float(result["confidence"]))
     await notify("P2 task needs review; nothing was sent.\n"+key+"\nConfidence: "+str(result["confidence"])+"\n"+result["note"])
    else:
     existing=await find_existing_reply(row)
@@ -391,6 +404,7 @@ async def task_worker():
      await tg.send_message(int(row["chat_id"]),result["answer"],reply_to=int(row["message_id"]),parse_mode=None)
      DB.execute("UPDATE tasks SET status='sent',answer=?,confidence=?,error=?,updated_at=? WHERE task_key=?",
       (result["answer"],result["confidence"],result["note"],now(),key)); DB.commit()
+     log.info("Task %s submitted to Telegram confidence=%.2f",key,float(result["confidence"]))
      await notify("P2 agent sent a verified reply.\n"+key+"\nConfidence: "+str(result["confidence"])+"\n"+result["answer"][:1300])
   except Exception as e:
    DB.execute("UPDATE tasks SET status='failed',error=?,updated_at=? WHERE task_key=?",(type(e).__name__+": "+str(e)[:1500],now(),key)); DB.commit()
@@ -402,8 +416,8 @@ async def catchup():
   bot=await tg.get_entity("@"+BOT)
   async for m in tg.iter_messages(bot,limit=100,reverse=True):
    if not m.out:
-    record(bot.id,m.id,BOT,m.message or "",False)
-    if is_task(m.message or ""): enqueue("bot",bot.id,m.id,m.message or "")
+    is_new=record(bot.id,m.id,BOT,m.message or "",False)
+    if is_new and is_task(m.message or ""): enqueue("bot",bot.id,m.id,m.message or "")
  except Exception: log.exception("Bot catch-up failed")
  if cfg.get("group_id"):
   try:
